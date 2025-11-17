@@ -3,6 +3,8 @@ package cmd
 import (
 	"fmt"
 	"os"
+"path/filepath"
+"strings"
 
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
@@ -81,9 +83,36 @@ func logFlagInit(cmd *cobra.Command, _ []string) error {
 	if strFile == "" {
 		log.SetOutput(nopWriter{})
 	} else if strFile != "-" {
-		file, err := os.Create(strFile)
+		// Validate and normalize log file path to prevent path traversal
+		cleanPath := filepath.Clean(strFile)
+		if filepath.IsAbs(cleanPath) {
+		 return errors.Errorf("absolute paths are not allowed for log-file")
+		}
+		baseDir, err := os.Getwd()
 		if err != nil {
-			return errors.Wrapf(err, "could not open log-file %s", strFile)
+		 return errors.Wrap(err, "could not determine working directory")
+		}
+		absTarget, err := filepath.Abs(cleanPath)
+		if err != nil {
+		 return errors.Wrapf(err, "could not resolve log-file path %s", strFile)
+		}
+		rel, err := filepath.Rel(baseDir, absTarget)
+		if err != nil {
+		 return errors.Wrap(err, "could not compute relative path for log-file")
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		 return errors.Errorf("log-file must be within the current working directory")
+		}
+		ext := strings.ToLower(filepath.Ext(cleanPath))
+		if ext != ".log" && ext != ".txt" {
+		 return errors.Errorf("invalid log-file extension: %s (allowed: .log, .txt)", ext)
+		}
+		if err := os.MkdirAll(filepath.Dir(absTarget), 0o750); err != nil {
+		 return errors.Wrap(err, "could not create log-file directory")
+		}
+		file, err := os.OpenFile(absTarget, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+		if err != nil {
+		 return errors.Wrapf(err, "could not open log-file %s", strFile)
 		}
 		log.SetOutput(file)
 	}
